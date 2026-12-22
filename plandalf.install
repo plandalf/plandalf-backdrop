@@ -1,0 +1,37 @@
+<?php
+/**
+ * @file
+ * Manage Plandalf text format settings.
+ */
+
+/**
+ * Implements hook_install().
+ */
+function plandalf_install() {
+  foreach (array('filtered_html', 'full_html') as $id) {
+    $config = config('filter.format.' . $id);
+    if (!$config->isNew() && !$config->get('filters.plandalf')) {
+      $config->set('filters.plandalf', array(
+        'weight' => 11,
+        'status' => 1,
+        'module' => 'plandalf',
+        'settings' => array(),
+      ))->save();
+    }
+  }
+  filter_formats_reset();
+}
+
+/**
+ * Implements hook_uninstall().
+ */
+function plandalf_uninstall() {
+  foreach (config_get_names_with_prefix('filter.format.') as $name) {
+    $config = config($name);
+    if ($config->get('filters.plandalf')) {
+      $config->clear('filters.plandalf')->save();
+    }
+  }
+  filter_formats_reset();
+  config('plandalf.settings')->delete();
+}

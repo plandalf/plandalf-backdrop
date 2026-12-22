@@ -1,0 +1,226 @@
+<?php
+/**
+ * @file
+ * Plandalf layout blocks and text tags.
+ */
+
+/**
+ * Implements hook_menu().
+ */
+function plandalf_menu() {
+  $items['admin/config/services/plandalf'] = array(
+    'title' => 'Plandalf',
+    'description' => 'Set the Plandalf host and Checkout defaults.',
+    'page callback' => 'backdrop_get_form',
+    'page arguments' => array('plandalf_settings_form'),
+    'access arguments' => array('administer site configuration'),
+    'file' => 'plandalf.admin.inc',
+  );
+  return $items;
+}
+
+/**
+ * Implements hook_config_info().
+ */
+function plandalf_config_info() {
+  return array('plandalf.settings' => array('label' => t('Plandalf settings')));
+}
+
+/**
+ * Checks for a DNS host below plandalf.dev, without port or path.
+ */
+function plandalf_valid_host($host) {
+  return is_string($host) && preg_match('/\.plandalf\.dev$/D', $host)
+    && filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME);
+}
+
+/**
+ * Implements hook_preprocess_page().
+ */
+function plandalf_preprocess_page(&$variables) {
+  // Inspect rendered output so block and text cache hits also attach the SDK.
+  $config = config('plandalf.settings');
+  if (!$config->get('sitewide') && !preg_match('/<(?:button|div)[^>]*\sdata-plandalf-(?:present|mount|promo)=/i', $variables['page'] . $variables['page_bottom'])) {
+    return;
+  }
+  $host = $config->get('host');
+  if (plandalf_valid_host($host)) {
+    backdrop_add_js('https://' . $host . '/js/plandalf-sdk.js', array(
+      'type' => 'external',
+      'scope' => 'footer',
+      'attributes' => array('async' => 'async'),
+      'cache' => TRUE,
+    ));
+  }
+}
+
+/**
+ * Implements hook_block_info().
+ */
+function plandalf_block_info() {
+  $blocks['checkout'] = array(
+    'info' => t('Plandalf Buy button'),
+    'description' => t('Open a Checkout when a buyer clicks a button.'),
+  );
+  $blocks['embed'] = array(
+    'info' => t('Plandalf inline Checkout'),
+    'description' => t('Show a Checkout directly in the page.'),
+  );
+  $blocks['timer'] = array(
+    'info' => t('Plandalf Deadline timer'),
+    'description' => t('Show a countdown inline, in a bar or in a banner.'),
+  );
+  return $blocks;
+}
+
+/**
+ * Returns frame options for the chosen block.
+ */
+function plandalf_frames($type) {
+  if ($type === 'timer') {
+    return array(
+      'inline' => t('Inline'),
+      'bar' => t('Bar'),
+      'banner' => t('Banner'),
+    );
+  }
+  return array(
+    'modal' => t('Modal'),
+    'slideout' => t('Slideout'),
+    'bottom' => t('Bottom'),
+    'fullscreen' => t('Fullscreen'),
+  );
+}
+
+/**
+ * Implements hook_block_configure().
+ */
+function plandalf_block_configure($delta, $settings) {
+  module_load_include('inc', 'plandalf', 'plandalf.admin');
+  return plandalf_block_fields($delta, $settings);
+}
+
+/**
+ * Implements hook_block_view().
+ */
+function plandalf_block_view($delta, $settings) {
+  return array('content' => plandalf_markup($delta, $settings));
+}
+
+/**
+ * Builds escaped HTML shared by layout blocks and text tags.
+ */
+function plandalf_markup($type, $values) {
+  $values += array(
+    'slug' => '',
+    'label' => '',
+    'mode' => '',
+    'frame' => '',
+    'size' => '',
+    'promo' => '',
+    'class' => '',
+  );
+  $slug = trim($values['slug']);
+  if ($slug === '') {
+    return '';
+  }
+  $mode = in_array($values['mode'], array('live', 'test'), TRUE) ? $values['mode'] : config_get('plandalf.settings', 'mode');
+  $mode = $mode === 'test' ? 'test' : 'live';
+  $frames = plandalf_frames($type);
+  $frame = isset($frames[$values['frame']]) ? $values['frame'] : key($frames);
+  if ($type === 'checkout') {
+    $attributes = array(
+      'type' => 'button',
+      'class' => trim($values['class']) ?: 'button button-primary',
+      'data-plandalf-present' => $slug,
+      'data-plandalf-mode' => $mode,
+      'data-plandalf-frame' => $frame,
+    );
+    foreach (array('size' => 'size', 'promo' => 'apply-promo') as $key => $name) {
+      if (trim($values[$key]) !== '') {
+        $attributes['data-plandalf-' . $name] = trim($values[$key]);
+      }
+    }
+    $label = trim($values['label']) === '' ? t('Buy now') : $values['label'];
+    return '<button' . backdrop_attributes($attributes) . '>' . check_plain($label) . '</button>';
+  }
+  if ($type === 'embed') {
+    $attributes = array(
+      'data-plandalf-mount' => $slug,
+      'data-plandalf-mode' => $mode,
+    );
+  }
+  elseif ($type === 'timer') {
+    $attributes = array(
+      'data-plandalf-promo' => $slug,
+      'data-plandalf-frame' => $frame,
+    );
+  }
+  else {
+    return '';
+  }
+  return '<div' . backdrop_attributes($attributes) . '></div>';
+}
+
+/**
+ * Implements hook_filter_info().
+ */
+function plandalf_filter_info() {
+  $filters['plandalf'] = array(
+    'title' => t('Display Plandalf Checkouts and Deadline timers'),
+    'description' => t('Place after HTML filtering. Use [plandalf_checkout slug="course" label="Buy now"], [plandalf_embed slug="course"] or [plandalf_timer slug="sale"].'),
+    'process callback' => 'plandalf_filter_process',
+    'weight' => 11,
+  );
+  return $filters;
+}
+
+/**
+ * Replaces tags in text nodes only, never in HTML attributes or source code.
+ */
+function plandalf_filter_process($text) {
+  if (strpos($text, '[plandalf_') === FALSE) {
+    return $text;
+  }
+  $dom = filter_dom_load($text);
+  $xpath = new DOMXPath($dom);
+  $nodes = $xpath->query('//body//text()[contains(., "[plandalf_") and not(ancestor::script or ancestor::style or ancestor::code or ancestor::pre or ancestor::textarea)]');
+  foreach ($nodes as $node) {
+    $parent = $node->parentNode;
+    $offset = 0;
+    preg_match_all('/\[plandalf_(checkout|embed|timer)\s+([^\]]+)\]/', $node->data, $tags, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+    foreach ($tags as $tag) {
+      $values = array();
+      preg_match_all('/([a-z]+)\s*=\s*(?:"([^"]*)"|‘([^’]*)’|“([^”]*)”|\x27([^\x27]*)\x27)/u', $tag[2][0], $pairs, PREG_SET_ORDER);
+      foreach ($pairs as $pair) {
+        $values[$pair[1]] = end($pair);
+      }
+      if (isset($values['timer'])) {
+        $values['promo'] = $values['timer'];
+      }
+      $html = plandalf_markup($tag[1][0], $values);
+      if ($html === '') {
+        continue;
+      }
+      $before = substr($node->data, $offset, $tag[0][1] - $offset);
+      $parent->insertBefore($dom->createTextNode($before), $node);
+      $fragment = $dom->createDocumentFragment();
+      $fragment->appendXML($html);
+      $parent->insertBefore($fragment, $node);
+      $offset = $tag[0][1] + strlen($tag[0][0]);
+    }
+    $node->data = substr($node->data, $offset);
+    // Editors wrap standalone tags in paragraphs. Keep block elements valid.
+    if ($offset && $parent->nodeName === 'p' && $parent->getElementsByTagName('div')->length) {
+      $wrapper = $dom->createElement('div');
+      foreach ($parent->attributes as $attribute) {
+        $wrapper->setAttribute($attribute->name, $attribute->value);
+      }
+      while ($parent->firstChild) {
+        $wrapper->appendChild($parent->firstChild);
+      }
+      $parent->parentNode->replaceChild($wrapper, $parent);
+    }
+  }
+  return filter_dom_serialize($dom);
+}
